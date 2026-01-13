@@ -1,0 +1,466 @@
+﻿@page "/"
+@using Backend.Services
+@using Backend.Models
+@using Backend.Algorithms
+@using Microsoft.AspNetCore.Components.Forms
+@using System.Text
+@using Microsoft.JSInterop
+@inject IJSRuntime JSRuntime
+@inject SchedulerService SchedulerService
+@rendermode InteractiveServer
+
+<PageTitle>Symulator Planowania CPU</PageTitle>
+
+<div class="min-h-screen p-6" style="background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);">
+    <div class="max-w-7xl mx-auto">
+
+        <!-- Header -->
+        <div class="text-center mb-8 animate-in">
+            <h1 class="text-5xl font-extrabold mb-3" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">
+                🖥️ Symulator Algorytmów Planowania CPU
+            </h1>
+            <p class="text-gray-400 text-lg">Interaktywna wizualizacja algorytmów szeregowania procesów</p>
+        </div>
+        
+        <!-- Control Panel -->
+        <div class="glass-effect rounded-2xl p-6 mb-6 shadow-2xl animate-in" style="animation-delay: 0.1s;">
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+
+                <div>
+                    <label class="block text-white font-semibold mb-2 text-sm">🎯 Algorytm</label>
+                    <select @bind="selectedAlgorithm" @bind:after="ResetSimulation"
+                            class="w-full bg-gray-800 text-white rounded-lg px-4 py-3 border border-gray-700 focus:border-purple-500 focus:ring-2 focus:ring-purple-500 transition-all">
+                        <option value="FCFS">FCFS - First Come First Served</option>
+                        <option value="SJF">SJF - Shortest Job First</option>
+                        <option value="SRTF">SRTF - Shortest Remaining Time</option>
+                        <option value="RR">Round Robin</option>
+                        <option value="Priority">Priorytetowy z postarzaniem</option>
+                    </select>
+                </div>
+
+                @if (selectedAlgorithm == "RR")
+                {
+                    <div>
+                        <label class="block text-white font-semibold mb-2 text-sm">⏱️ Kwant czasu</label>
+                        <input type="number" @bind="quantum" min="1" max="10"
+                               class="w-full bg-gray-800 text-white rounded-lg px-4 py-3 border border-gray-700 focus:border-purple-500 focus:ring-2 focus:ring-purple-500 transition-all" />
+                    </div>
+                }
+
+                @if (selectedAlgorithm == "Priority")
+                {
+                    <div>
+                        <label class="block text-white font-semibold mb-2 text-sm">📈 Współczynnik postarzania</label>
+                        <input type="number" @bind="agingRate" min="1" max="10"
+                               class="w-full bg-gray-800 text-white rounded-lg px-4 py-3 border border-gray-700 focus:border-purple-500 focus:ring-2 focus:ring-purple-500 transition-all" />
+                    </div>
+                }
+
+                <div class="@(selectedAlgorithm != "RR" && selectedAlgorithm != "Priority" ? "md:col-span-3" : "")">
+                    <label class="block text-white font-semibold mb-2 text-sm">⚡ Prędkość symulacji: @speed ms</label>
+                    <input type="range" @bind="speed" min="100" max="2000" step="100"
+                           class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer custom-range" />
+                </div>
+            </div>
+
+            <div class="flex flex-wrap gap-3">
+                <button @onclick="ToggleSimulation" disabled="@(processes.Count == 0)"
+                        class="flex items-center gap-2 px-6 py-3 rounded-lg font-semibold text-white transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
+                        style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);">
+                    @(isRunning ? "⏸️ Pauza" : "▶️ Start")
+                </button>
+
+                <button @onclick="ResetSimulation"
+                        class="flex items-center gap-2 px-6 py-3 bg-red-600 hover:bg-red-700 rounded-lg font-semibold text-white transition-all transform hover:scale-105">
+                    🔄 Reset
+                </button>
+
+                <button @onclick="LoadSampleData"
+                        class="flex items-center gap-2 px-6 py-3 bg-green-600 hover:bg-green-700 rounded-lg font-semibold text-white transition-all transform hover:scale-105">
+                    📋 Załaduj przykład
+                </button>
+
+                <label class="flex items-center gap-2 px-6 py-3 bg-yellow-600 hover:bg-yellow-700 rounded-lg font-semibold text-white cursor-pointer transition-all transform hover:scale-105">
+                    📤 Wczytaj CSV
+                    <InputFile OnChange="HandleFileUpload" accept=".csv,.txt" class="hidden" />
+                </label>
+
+                @if (statistics != null)
+                {
+                    <button @onclick="DownloadReport"
+                            class="flex items-center gap-2 px-6 py-3 bg-blue-600 hover:bg-blue-700 rounded-lg font-semibold text-white transition-all transform hover:scale-105">
+                        💾 Pobierz raport
+                    </button>
+                }
+            </div>
+        </div>
+
+        <!-- CPU & Queue Visualization -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+
+            <!-- CPU Status -->
+            <div class="glass-effect rounded-2xl p-6 shadow-2xl animate-in" style="animation-delay: 0.2s;">
+                <h2 class="text-2xl font-bold text-white mb-4 flex items-center gap-2">
+                    <span class="text-3xl">🖥️</span> Procesor
+                </h2>
+                <div class="bg-gray-900 rounded-xl p-8 text-center @(currentProcess != null ? "cpu-glow" : "")"
+                     style="border: 2px solid @(currentProcess != null ? "#34d399" : "#374151");">
+
+                    <div class="text-sm text-gray-400 mb-2">Czas systemowy</div>
+                    <div class="text-4xl font-bold text-blue-400 mb-6">T = @currentTime</div>
+
+                    <div class="mb-4">
+                        @if (currentProcess != null)
+                        {
+                            <div class="text-6xl font-black mb-4" style="color: #34d399; text-shadow: 0 0 30px rgba(52, 211, 153, 0.6);">
+                                @currentProcess.Pid
+                            </div>
+                            <div class="text-sm text-gray-400 mb-3">Status: <span class="text-green-400 font-semibold">WYKONYWANY</span></div>
+
+                            <!-- Progress Bar -->
+                            <div class="w-full bg-gray-800 rounded-full h-6 mb-2 overflow-hidden">
+                                <div class="h-full bg-gradient-to-r from-green-500 to-emerald-400 flex items-center justify-center text-white text-xs font-bold transition-all duration-300"
+                                     style="width: @(((double)(currentProcess.BurstTime - currentProcess.RemainingTime) / currentProcess.BurstTime * 100))%">
+                                    @((int)((double)(currentProcess.BurstTime - currentProcess.RemainingTime) / currentProcess.BurstTime * 100))%
+                                </div>
+                            </div>
+                            <div class="text-sm text-gray-400">
+                                Pozostało: <span class="text-white font-semibold">@currentProcess.RemainingTime</span> /
+                                <span class="text-gray-300">@currentProcess.BurstTime</span>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="text-6xl font-black text-gray-600 mb-4">IDLE</div>
+                            <div class="text-sm text-gray-500">Procesor oczekuje na zadania</div>
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <!-- Ready Queue -->
+            <div class="glass-effect rounded-2xl p-6 shadow-2xl animate-in" style="animation-delay: 0.3s;">
+                <h2 class="text-2xl font-bold text-white mb-4 flex items-center gap-2">
+                    <span class="text-3xl">📋</span> Kolejka gotowych
+                    <span class="ml-auto px-3 py-1 bg-purple-600 rounded-full text-sm">@readyQueue.Count</span>
+                </h2>
+                <div class="bg-gray-900 rounded-xl p-6 min-h-[200px]">
+                    @if (readyQueue.Any())
+                    {
+                        <div class="flex flex-wrap gap-3">
+                            @foreach (var (p, index) in readyQueue.Select((proc, idx) => (proc, idx)))
+                            {
+                                <div class="relative process-badge">
+                                    <div class="queue-badge text-white rounded-xl p-4 shadow-lg" style="animation-delay: @(index * 0.1)s;">
+                                        <div class="text-2xl font-bold mb-1">@p.Pid</div>
+                                        <div class="text-xs opacity-80">
+                                            @if (selectedAlgorithm == "Priority")
+                                            {
+                                                <span>Priorytet: @p.CurrentPriority</span>
+                                            }
+                                            else
+                                            {
+                                                <span>Pozostało: @p.RemainingTime</span>
+                                            }
+                                        </div>
+                                    </div>
+                                    <div class="absolute -top-2 -left-2 w-6 h-6 bg-yellow-500 rounded-full flex items-center justify-center text-xs font-bold text-gray-900">
+                                        @(index + 1)
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="flex flex-col items-center justify-center h-full text-gray-500">
+                            <div class="text-6xl mb-3">📭</div>
+                            <div class="text-lg">Kolejka pusta</div>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <!-- Process Table -->
+        <div class="glass-effect rounded-2xl p-6 mb-6 shadow-2xl animate-in" style="animation-delay: 0.4s;">
+            <h2 class="text-2xl font-bold text-white mb-4 flex items-center gap-2">
+                <span class="text-3xl">📊</span> Wszystkie procesy
+                <span class="ml-auto px-3 py-1 bg-blue-600 rounded-full text-sm">@processes.Count</span>
+            </h2>
+            <div class="overflow-x-auto">
+                <table class="w-full">
+                    <thead>
+                        <tr class="text-left border-b border-gray-700">
+                            <th class="pb-3 px-4 text-gray-300 font-semibold">PID</th>
+                            <th class="pb-3 px-4 text-gray-300 font-semibold">Przyjście</th>
+                            <th class="pb-3 px-4 text-gray-300 font-semibold">Czas CPU</th>
+                            <th class="pb-3 px-4 text-gray-300 font-semibold">Pozostało</th>
+                            <th class="pb-3 px-4 text-gray-300 font-semibold">Priorytet</th>
+                            <th class="pb-3 px-4 text-gray-300 font-semibold">Status</th>
+                            <th class="pb-3 px-4 text-gray-300 font-semibold">Oczekiwanie</th>
+                            <th class="pb-3 px-4 text-gray-300 font-semibold">Obrót</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var p in processes)
+                        {
+                            var isCompleted = completedProcesses.Any(c => c.Pid == p.Pid);
+                            var isCurrent = currentProcess?.Pid == p.Pid;
+                            var isReady = readyQueue.Any(r => r.Pid == p.Pid);
+
+                            var readyProc = readyQueue.FirstOrDefault(r => r.Pid == p.Pid);
+                            var completedProc = completedProcesses.FirstOrDefault(c => c.Pid == p.Pid);
+
+                            var status = p.GetStatus(currentTime, isCurrent, isReady);
+                            var bgColor = isCompleted ? "bg-green-900/30" : isCurrent ? "bg-yellow-900/30" : isReady ? "bg-blue-900/30" : "bg-gray-900/30";
+
+                            <tr class="border-b border-gray-800 hover:bg-gray-800/50 transition-colors @bgColor">
+                                <td class="py-3 px-4">
+                                    <span class="font-bold text-lg text-white">@p.Pid</span>
+                                </td>
+                                <td class="py-3 px-4 text-gray-300">@p.ArrivalTime</td>
+                                <td class="py-3 px-4 text-gray-300">@p.BurstTime</td>
+                                <td class="py-3 px-4">
+                                    @if (isCurrent)
+                                    {
+                                        <span class="font-bold text-yellow-400">@currentProcess.RemainingTime</span>
+                                    }
+                                    else if (isReady)
+                                    {
+                                        <span class="text-blue-400">@readyProc.RemainingTime</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-gray-400">@p.RemainingTime</span>
+                                    }
+                                </td>
+                                <td class="py-3 px-4 text-gray-300">
+                                    @if (selectedAlgorithm == "Priority" && isReady)
+                                    {
+                                        <span>@p.Priority → <span class="text-purple-400 font-semibold">@readyProc.CurrentPriority</span></span>
+                                    }
+                                    else
+                                    {
+                                        <span>@p.Priority</span>
+                                    }
+                                </td>
+                                <td class="py-3 px-4">
+                                    <span class="px-3 py-1 rounded-full text-xs font-semibold @(
+                                          isCompleted ? "bg-green-600 text-white" :
+                                          isCurrent ? "bg-yellow-500 text-gray-900" :
+                                          isReady ? "bg-blue-600 text-white" :
+                                          p.ArrivalTime > currentTime ? "bg-gray-700 text-gray-400" : "bg-gray-600 text-gray-300"
+                                                                        )">
+                                    @status
+                                </span>
+                            </td>
+                            <td class="py-3 px-4">
+                                @if (completedProc != null)
+                                    {
+                                        <span class="px-3 py-1 bg-blue-600 text-white rounded-full text-sm font-semibold">@completedProc.WaitingTime</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-gray-500">-</span>
+                                    }
+                                </td>
+                                <td class="py-3 px-4">
+                                    @if (completedProc != null)
+                                    {
+                                        <span class="px-3 py-1 bg-green-600 text-white rounded-full text-sm font-semibold">@completedProc.TurnaroundTime</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-gray-500">-</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Statistics -->
+        @if (statistics != null)
+        {
+            <div class="glass-effect rounded-2xl p-6 shadow-2xl animate-in" style="animation-delay: 0.5s;">
+                <h2 class="text-2xl font-bold text-white mb-6 flex items-center gap-2">
+                    <span class="text-3xl">📈</span> Statystyki
+                </h2>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+
+                    <div class="stat-card rounded-xl p-6 text-center">
+                        <div class="text-4xl mb-2">⏱️</div>
+                        <div class="text-sm text-gray-400 mb-2">Średni czas oczekiwania</div>
+                        <div class="text-3xl font-bold text-blue-400">@statistics.AvgWaiting.ToString("F2")</div>
+                    </div>
+
+                    <div class="stat-card rounded-xl p-6 text-center">
+                        <div class="text-4xl mb-2">🔴</div>
+                        <div class="text-sm text-gray-400 mb-2">Max oczekiwanie</div>
+                        <div class="text-3xl font-bold text-red-400">@statistics.MaxWaiting</div>
+                    </div>
+
+                    <div class="stat-card rounded-xl p-6 text-center">
+                        <div class="text-4xl mb-2">🔄</div>
+                        <div class="text-sm text-gray-400 mb-2">Średni czas obrotu</div>
+                        <div class="text-3xl font-bold text-green-400">@statistics.AvgTurnaround.ToString("F2")</div>
+                    </div>
+
+                    <div class="stat-card rounded-xl p-6 text-center">
+                        <div class="text-4xl mb-2">⚡</div>
+                        <div class="text-sm text-gray-400 mb-2">Max obrót</div>
+                        <div class="text-3xl font-bold text-yellow-400">@statistics.MaxTurnaround</div>
+                    </div>
+
+                    <div class="stat-card rounded-xl p-6 text-center">
+                        <div class="text-4xl mb-2">🚀</div>
+                        <div class="text-sm text-gray-400 mb-2">Przepustowość</div>
+                        <div class="text-3xl font-bold text-purple-400">@statistics.Throughput.ToString("F3")</div>
+                    </div>
+                </div>
+            </div>
+        }
+
+        <!-- Info Card -->
+        <div class="glass-effect rounded-2xl p-6 mt-6 shadow-2xl animate-in" style="animation-delay: 0.6s;">
+            <h3 class="text-xl font-bold text-white mb-3 flex items-center gap-2">
+                <span class="text-2xl">ℹ️</span> Format pliku CSV
+            </h3>
+            <pre class="bg-gray-900 text-gray-300 p-4 rounded-lg overflow-x-auto text-sm border border-gray-700">
+                <code>PID,ArrivalTime,BurstTime,Priority
+                    P1,0,8,2
+                    P2,1,4,1
+                    P3,2,9,3
+                    P4,3,5,2
+                    P5,4,2,4
+                </code>
+            </pre>
+        </div>
+    </div>
+</div>
+
+@code {
+    private List<Process> processes = new();
+    private string selectedAlgorithm = "FCFS";
+    private int quantum = 2;
+    private int agingRate = 1;
+    private bool isRunning = false;
+    private int currentTime = 0;
+    private List<TimelineEntry> timeline = new();
+    private Statistics? statistics;
+    private int speed = 500;
+    private List<Process> readyQueue = new();
+    private Process? currentProcess;
+    private List<Process> completedProcesses = new();
+    private CancellationTokenSource? cancellationTokenSource;
+
+    private void LoadSampleData()
+    {
+        var csv = SchedulerService.GetSampleData();
+        processes = SchedulerService.LoadFromCsv(csv);
+        ResetSimulation();
+    }
+
+    private async Task HandleFileUpload(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        using var reader = new StreamReader(file.OpenReadStream());
+        var content = await reader.ReadToEndAsync();
+        processes = SchedulerService.LoadFromCsv(content);
+        ResetSimulation();
+    }
+
+    private void ResetSimulation()
+    {
+        StopSimulation();
+        currentTime = 0;
+        timeline.Clear();
+        statistics = null;
+        readyQueue.Clear();
+        currentProcess = null;
+        completedProcesses.Clear();
+
+        SchedulerService.InitializeProcesses(processes);
+    }
+
+    private async void ToggleSimulation()
+    {
+        if (isRunning)
+        {
+            StopSimulation();
+        }
+        else
+        {
+            await StartSimulation();
+        }
+    }
+
+    private void StopSimulation()
+    {
+        isRunning = false;
+        cancellationTokenSource?.Cancel();
+    }
+
+    private async Task StartSimulation()
+    {
+        isRunning = true;
+        cancellationTokenSource = new CancellationTokenSource();
+        var token = cancellationTokenSource.Token;
+
+        try
+        {
+            while (isRunning && completedProcesses.Count < processes.Count && !token.IsCancellationRequested)
+            {
+                await Task.Delay(speed, token);
+                await InvokeAsync(() =>
+                {
+                    SimulateStep();
+                    StateHasChanged();
+                });
+            }
+
+            if (completedProcesses.Count == processes.Count)
+            {
+                statistics = SchedulerService.CalculateStatistics(completedProcesses, currentTime);
+                isRunning = false;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (TaskCanceledException)
+        {
+            // Symulacja została zatrzymana
+        }
+    }
+
+    private void SimulateStep()
+    {
+        if (completedProcesses.Count >= processes.Count)
+        {
+            statistics = SchedulerService.CalculateStatistics(completedProcesses, currentTime);
+            isRunning = false;
+            return;
+        }
+
+        var result = SchedulerService.Step(selectedAlgorithm, currentTime, processes, readyQueue, currentProcess, completedProcesses, timeline, quantum, agingRate);
+
+        readyQueue = result.ReadyQueue;
+        currentProcess = result.CurrentProcess;
+        completedProcesses = result.CompletedProcesses;
+        timeline = result.Timeline;
+
+        currentTime++;
+    }
+
+    private async Task DownloadReport()
+    {
+        var report = SchedulerService.GenerateReport(selectedAlgorithm, processes, statistics, timeline, quantum, agingRate);
+        var bytes = Encoding.UTF8.GetBytes(report);
+        using var ms = new MemoryStream(bytes);
+        using var streamRef = new DotNetStreamReference(ms);
+        var fileName = $"raport_{selectedAlgorithm}_{DateTime.Now:yyyyMMdd_HHmmss}.txt";
+        await JSRuntime.InvokeVoidAsync("downloadStreamFile", fileName, streamRef);
+    }
+}
